@@ -1,0 +1,118 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "guatx-code"
+version = "1.0.0"
+description = "Unified CLI and WebUI for LLM-powered system administration"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [
+    {name = "GuatX", email = "guatx@example.com"}
+]
+requires-python = ">=3.9"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+keywords = ["cli", "llm", "assistant", "devops", "docker", "automation"]
+
+dependencies = [
+    # FastAPI & Server
+    "fastapi>=0.104.0",
+    "uvicorn[standard]>=0.24.0",
+    "websockets>=12.0",
+    "python-multipart>=0.0.6",
+
+    # Database
+    "sqlalchemy>=2.0.0",
+
+    # Auth
+    "python-jose[cryptography]>=3.3.0",
+    "bcrypt>=4.0.0",
+    "pydantic[email]>=2.0.0",
+
+    # LLM
+    "requests>=2.31.0",
+
+    # CLI
+    "rich>=13.7.0",
+    "prompt-toolkit>=3.0.43",
+
+    # Utilities
+    "python-dotenv>=1.0.0",
+
+    # Document processing (FAISS & embeddings) - included by default
+    "faiss-cpu>=1.7.4",
+    "langchain-community>=0.0.20",
+    "langchain-text-splitters>=0.0.1",
+    "sentence-transformers>=2.2.0",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=4.9.0",
+]
+
+[project.optional-dependencies]
+# Extended document formats (PDF, DOCX)
+docs-extended = [
+    "PyMuPDF>=1.23.0",
+    "python-docx>=1.1.0",
+]
+
+# Development dependencies
+dev = [
+    "pytest>=7.0.0",
+    "pytest-asyncio>=0.21.0",
+    "httpx>=0.25.0",
+    "black>=23.0.0",
+    "ruff>=0.1.0",
+]
+
+# All optional dependencies
+all = [
+    "guatx-code[docs-extended,dev]",
+]
+
+[project.scripts]
+guatx-code = "cli.main:main"
+guatx-code-server = "backend.main:main"
+
+[project.urls]
+Homepage = "https://github.com/guatx/guatx-code"
+Documentation = "https://github.com/guatx/guatx-code#readme"
+Repository = "https://github.com/guatx/guatx-code"
+Issues = "https://github.com/guatx/guatx-code/issues"
+
+[tool.setuptools.packages.find]
+include = ["backend*", "cli*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.txt", "*.md", "*.json"]
+"backend.frontend.dist" = ["**/*"]
+"backend.frontend.dist.assets" = ["**/*"]
+
+[tool.black]
+line-length = 100
+target-version = ["py39", "py310", "py311", "py312"]
+
+[tool.ruff]
+line-length = 100
+select = ["E", "F", "W", "I", "N", "B", "C4"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

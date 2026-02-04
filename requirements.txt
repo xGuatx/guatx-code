@@ -1,0 +1,40 @@
+# Core dependencies for GuatX-Code
+# Install with: pip install -r requirements.txt
+# Or use: pipx install .
+
+# FastAPI & Server
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+websockets>=12.0
+python-multipart>=0.0.6
+
+# Database
+sqlalchemy>=2.0.0
+
+# Auth
+python-jose[cryptography]>=3.3.0
+bcrypt>=4.0.0
+pydantic[email]>=2.0.0
+
+# LLM
+requests>=2.31.0
+
+# CLI
+rich>=13.7.0
+prompt-toolkit>=3.0.43
+
+# Utilities
+python-dotenv>=1.0.0
+ulid-py>=1.1.0
+
+# Document processing (FAISS & embeddings)
+faiss-cpu>=1.7.4
+langchain-community>=0.0.20
+langchain-text-splitters>=0.0.1
+sentence-transformers>=2.2.0
+beautifulsoup4>=4.12.0
+lxml>=4.9.0
+
+# Optional: Extended document formats (install separately if needed)
+# pip install PyMuPDF>=1.23.0  # For PDF support
+# pip install python-docx>=1.1.0  # For DOCX support

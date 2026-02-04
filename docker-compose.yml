@@ -1,0 +1,65 @@
+# GuatX-Code Docker Compose
+# NOTE: The CLI (guatx) must be installed on the host first via:
+#   pipx install .
+#   OR
+#   pip install -e .
+#
+# This compose file runs ONLY the WebUI backend.
+# The WebUI calls the host-installed guatx CLI for execution.
+
+services:
+  webui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: guatx-webui
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:8000"  # Exposed on localhost only
+    environment:
+      - DEBUG=false
+      - DATABASE_URL=sqlite:///./data/guatx.db
+      - SECRET_KEY=${SECRET_KEY:-change-this-in-production}
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@guatx.local}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-changeme}
+      - LLM_BACKEND=ollama
+      - OLLAMA_URL=http://host.docker.internal:11434
+      - LLM_MODEL=${LLM_MODEL:-llama3.2}
+    volumes:
+      # Persistent data
+      - guatx-data:/app/data
+      # Access to host working directories for execution
+      - ${GUATX_WORKDIR:-/home}:/workspaces:rw
+      # Docker socket for container management (optional)
+      # - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - guatx-network
+    # For accessing host's Ollama
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Optional: Frontend (React)
+  # frontend:
+  #   build:
+  #     context: ./frontend
+  #     dockerfile: Dockerfile
+  #   container_name: guatx-frontend
+  #   restart: unless-stopped
+  #   depends_on:
+  #     - webui
+  #   networks:
+  #     - guatx-network
+
+volumes:
+  guatx-data:
+    driver: local
+
+networks:
+  guatx-network:
+    driver: bridge
