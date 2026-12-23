@@ -71,15 +71,16 @@ class ConnectionManager:
             logger.error(f"WebSocket connection error: {e}")
             return False
 
-    async def disconnect(self, session_id: str):
+    async def disconnect(self, session_id: str, websocket: WebSocket):
         """
         Remove a WebSocket connection.
 
         Args:
             session_id: Chat session ID
+            websocket: The closed connection (the session may already have a newer one)
         """
         async with self._lock:
-            if session_id in self.active_connections:
+            if session_id in self.active_connections and self.active_connections[session_id].websocket is websocket:
                 conn = self.active_connections[session_id]
                 user_id = conn.user_id
 
@@ -125,7 +126,7 @@ class ConnectionManager:
             return True
         except Exception as e:
             logger.error(f"Error sending to session {session_id}: {e}")
-            await self.disconnect(session_id)
+            await self.disconnect(session_id, conn.websocket)
             return False
 
     async def send_chunk(self, session_id: str, chunk: str) -> bool:
@@ -185,6 +186,12 @@ class ConnectionManager:
         """Signal that response is complete"""
         return await self.send_json(session_id, {
             "type": "complete"
+        })
+
+    async def send_stopped(self, session_id: str) -> bool:
+        """Confirm that the response was stopped by the user"""
+        return await self.send_json(session_id, {
+            "type": "stopped"
         })
 
     async def send_status(self, session_id: str, status: str) -> bool:

@@ -1,12 +1,15 @@
 """Command and file operations executor"""
 
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
 from typing import Dict, Any, Optional
 from dataclasses import dataclass
 import logging
+
+from ..config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -35,13 +38,31 @@ class ExecutionResult:
 class Executor:
     """Executes bash commands and file operations"""
 
-    DEFAULT_TIMEOUT = 120  # 2 minutes
-    MAX_OUTPUT_LINES = 200
-    MAX_OUTPUT_CHARS = 50000
+    DEFAULT_TIMEOUT = Config.COMMAND_TIMEOUT
+    MAX_OUTPUT_LINES = Config.MAX_OUTPUT_LINES
+    MAX_OUTPUT_CHARS = Config.MAX_OUTPUT_CHARS
 
-    def __init__(self, permission_manager=None, working_directory: Path = None):
+    def __init__(self, permission_manager=None, working_directory: Path = None, new_session: bool = False):
         self.permission_manager = permission_manager
         self.working_directory = working_directory or Path.cwd()
+        # True for the WebUI: lets stop() end the command with all its children.
+        # False for the CLI, where commands need the terminal (Ctrl+C, sudo prompt).
+        self.new_session = new_session
+        self.process: Optional[subprocess.Popen] = None
+
+    def stop(self):
+        """Kill the running command, if any"""
+        process = self.process
+        if process is None or process.poll() is not None:
+            return
+        if self.new_session:
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+
+    def _resolve(self, path: str) -> Path:
+        """Relative paths start from the working directory"""
+        return Path(self.working_directory) / Path(path).expanduser()
 
     def execute_bash(self, command: str) -> ExecutionResult:
         """Execute a bash command"""
@@ -62,8 +83,11 @@ class Executor:
                 cwd=self.working_directory,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True
+                text=True,
+                errors="replace",
+                start_new_session=self.new_session
             )
+            self.process = process
 
             try:
                 stdout, stderr = process.communicate(timeout=self.DEFAULT_TIMEOUT)
@@ -80,7 +104,7 @@ class Executor:
                 )
 
             except subprocess.TimeoutExpired:
-                process.kill()
+                self.stop()
                 try:
                     stdout, stderr = process.communicate(timeout=5)
                 except Exception:
@@ -118,7 +142,7 @@ class Executor:
 
     def read_file(self, path: str) -> ExecutionResult:
         """Read a file"""
-        file_path = Path(path)
+        file_path = self._resolve(path)
 
         if self.permission_manager:
             if not self.permission_manager.check_file_permission("read", str(file_path)):
@@ -144,7 +168,7 @@ class Executor:
 
     def write_file(self, path: str, content: str) -> ExecutionResult:
         """Write content to a file"""
-        file_path = Path(path)
+        file_path = self._resolve(path)
 
         if self.permission_manager:
             if not self.permission_manager.check_file_permission("write", str(file_path)):
@@ -167,7 +191,7 @@ class Executor:
 
     def delete_file(self, path: str) -> ExecutionResult:
         """Delete a file"""
-        file_path = Path(path)
+        file_path = self._resolve(path)
 
         if self.permission_manager:
             if not self.permission_manager.check_file_permission("delete", str(file_path)):
@@ -191,7 +215,7 @@ class Executor:
 
     def list_directory(self, path: str = ".") -> ExecutionResult:
         """List directory contents"""
-        dir_path = Path(path)
+        dir_path = self._resolve(path)
 
         try:
             if not dir_path.exists():
@@ -214,7 +238,7 @@ class Executor:
 
     def change_directory(self, path: str) -> ExecutionResult:
         """Change working directory"""
-        dir_path = Path(path).resolve()
+        dir_path = self._resolve(path).resolve()
 
         try:
             if not dir_path.exists():

@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 import uuid
@@ -89,12 +89,12 @@ async def login(
 
 
 @router.post("/refresh", response_model=TokenResponse)
-async def refresh_token(refresh_token: str, db: Session = Depends(get_db)):
+async def refresh_token(refresh_token: str = Body(..., embed=True), db: Session = Depends(get_db)):
     """Refresh access token using refresh token"""
     purge_old_refresh_tokens(db)
 
     try:
-        payload = decode_token(refresh_token)
+        payload = decode_token(refresh_token, "refresh")
         user_id = payload.get("sub")
 
         user = db.query(User).filter(User.id == user_id).first()
@@ -105,20 +105,18 @@ async def refresh_token(refresh_token: str, db: Session = Depends(get_db)):
             )
 
         # Verify refresh token exists (using SHA256 hash comparison)
-        stored_tokens = db.query(RefreshToken).filter(
-            RefreshToken.user_id == user.id
-        ).all()
-
         token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
-        valid = any(t.token == token_hash for t in stored_tokens)
-        if not valid:
+        stored_token = db.query(RefreshToken).filter(
+            RefreshToken.user_id == user.id, RefreshToken.token == token_hash
+        ).first()
+        if not stored_token:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid refresh token"
             )
 
-        # Delete old tokens and create new ones
-        db.query(RefreshToken).filter(RefreshToken.user_id == user.id).delete()
+        # Replace the used token (other devices keep theirs)
+        db.delete(stored_token)
 
         new_access = create_access_token(user.id)
         new_refresh, hashed_refresh = create_refresh_token(user.id)

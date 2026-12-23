@@ -5,6 +5,7 @@ import os
 import sys
 import json
 import argparse
+import itertools
 import urllib.request
 import urllib.parse
 from pathlib import Path
@@ -20,6 +21,8 @@ from rich.live import Live
 from rich.spinner import Spinner
 from rich.prompt import Prompt, Confirm
 from rich.table import Table
+from rich.markup import escape
+from rich.text import Text
 
 # Prompt toolkit for input
 from prompt_toolkit import PromptSession
@@ -296,7 +299,7 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
                     self.permission_manager.set_working_directory(self.working_directory)
                     console.print(f"[green]Changed to: {self.working_directory}[/]")
                 else:
-                    console.print(f"[red]{result.error}[/]")
+                    console.print(f"[red]{escape(result.error)}[/]")
 
         elif command == "/pwd":
             console.print(f"[cyan]{self.working_directory}[/]")
@@ -339,7 +342,7 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
         table.add_column("Snippet", max_width=60)
 
         for i, r in enumerate(results, 1):
-            table.add_row(str(i), r['title'], r['snippet'][:100] + "..." if len(r.get('snippet', '')) > 100 else r.get('snippet', ''))
+            table.add_row(str(i), escape(r['title']), escape(r['snippet'][:100] + "..." if len(r.get('snippet', '')) > 100 else r.get('snippet', '')))
 
         console.print(table)
 
@@ -373,7 +376,7 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
             )
 
             processor = DocumentProcessor()
-            text = processor.extract_text(str(path))
+            text = processor.extract_text(path)
 
             if not text:
                 console.print("[yellow]Could not extract text from document[/]")
@@ -381,11 +384,14 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
 
             # Index the document
             doc_id = f"doc_{int(datetime.now().timestamp())}"
-            indexer.index_document(doc_id, text, {
+            chunk_ids = indexer.index_document(doc_id, text, {
                 "filename": path.name,
                 "path": str(path),
                 "user_id": "cli_user"
             })
+            if not chunk_ids:
+                console.print("[red]Document could not be indexed[/]")
+                return
 
             console.print(f"[green]Document indexed: {path.name}[/]")
             console.print(f"[dim]Extracted {len(text)} characters[/]")
@@ -410,7 +416,7 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
             console.print(f"[dim]Indexed documents: {count}[/]")
 
         except Exception as e:
-            console.print(f"[red]Error: {e}[/]")
+            console.print(f"[red]Error: {escape(str(e))}[/]")
 
     def search_documents(self, query: str):
         """Search in indexed documents"""
@@ -430,12 +436,12 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
 
             for i, r in enumerate(results, 1):
                 console.print(Panel(
-                    r.get('content', '')[:500] + "...",
-                    title=f"[cyan]Result {i}[/] - {r.get('metadata', {}).get('filename', 'Unknown')}"
+                    Text(r.get('content', '')[:500] + "..."),
+                    title=f"[cyan]Result {i}[/] - {escape(r.get('metadata', {}).get('filename', 'Unknown'))}"
                 ))
 
         except Exception as e:
-            console.print(f"[red]Error: {e}[/]")
+            console.print(f"[red]Error: {escape(str(e))}[/]")
 
     def save_session(self):
         """Save current session to file"""
@@ -473,6 +479,8 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
             saved_dir = data.get("working_directory")
             if saved_dir and Path(saved_dir).exists():
                 self.working_directory = Path(saved_dir)
+                self.executor.change_directory(saved_dir)
+                self.permission_manager.set_working_directory(self.working_directory)
 
             return True
         except Exception as e:
@@ -530,7 +538,7 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
 
             for chunk in self.llm.chat(messages, stream=True):
                 full_response += chunk
-                console.print(chunk, end="")
+                console.print(chunk, end="", markup=False)
 
             console.print()
 
@@ -551,12 +559,13 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
 
             console.print()
 
-            for chunk in self.llm.chat(messages, stream=True):
+            # The parser reads whole lines: a final newline completes the last one
+            for chunk in itertools.chain(self.llm.chat(messages, stream=True), ["\n"]):
                 current_response += chunk
                 full_response += chunk
 
                 # Print chunk
-                console.print(chunk, end="")
+                console.print(chunk, end="", markup=False)
 
                 # Check for actions
                 text, action = self.parser.process_chunk(chunk)
@@ -565,20 +574,20 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
                     console.print()  # Newline after action detection
 
                     if action.action_type == ActionType.BASH:
-                        console.print(f"\n[bold yellow]Executing:[/] {action.content}")
+                        console.print(f"\n[bold yellow]Executing:[/] {escape(action.content)}")
 
                         result = self.executor.execute_bash(action.content)
 
                         if result.output:
                             console.print(Panel(
-                                result.output[:2000],
+                                Text(result.output[:2000]),
                                 title="[green]Output[/]" if result.success else "[red]Output[/]",
                                 border_style="green" if result.success else "red"
                             ))
 
                         if result.error:
                             console.print(Panel(
-                                result.error,
+                                Text(result.error),
                                 title="[red]Error[/]",
                                 border_style="red"
                             ))
@@ -596,13 +605,13 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
 
                     elif action.action_type == ActionType.WRITE_FILE:
                         path = action.metadata.get("path", "")
-                        console.print(f"\n[bold yellow]Writing file:[/] {path}")
+                        console.print(f"\n[bold yellow]Writing file:[/] {escape(path)}")
 
                         result = self.executor.write_file(path, action.content)
                         if result.success:
-                            console.print(f"[green]{result.output}[/]")
+                            console.print(f"[green]{escape(result.output)}[/]")
                         else:
-                            console.print(f"[red]{result.error}[/]")
+                            console.print(f"[red]{escape(result.error)}[/]")
 
                         if auto_continue:
                             messages.append({"role": "assistant", "content": current_response})
@@ -613,16 +622,16 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
                             break
 
                     elif action.action_type == ActionType.READ_FILE:
-                        console.print(f"\n[bold yellow]Reading file:[/] {action.content}")
+                        console.print(f"\n[bold yellow]Reading file:[/] {escape(action.content)}")
 
                         result = self.executor.read_file(action.content)
                         if result.success:
                             console.print(Panel(
-                                result.output[:2000],
-                                title=f"[cyan]{action.content}[/]"
+                                Text(result.output[:2000]),
+                                title=f"[cyan]{escape(action.content)}[/]"
                             ))
                         else:
-                            console.print(f"[red]{result.error}[/]")
+                            console.print(f"[red]{escape(result.error)}[/]")
 
                         if auto_continue:
                             messages.append({"role": "assistant", "content": current_response})
@@ -639,22 +648,22 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
                 if action and action.is_valid():
                     if action.action_type == ActionType.WRITE_FILE:
                         path = action.metadata.get("path", "")
-                        console.print(f"\n[bold yellow]Writing file (flushed):[/] {path}")
+                        console.print(f"\n[bold yellow]Writing file (flushed):[/] {escape(path)}")
                         result = self.executor.write_file(path, action.content)
                         if result.success:
-                            console.print(f"[green]{result.output}[/]")
+                            console.print(f"[green]{escape(result.output)}[/]")
                             if auto_continue:
                                 messages.append({"role": "assistant", "content": current_response})
                                 messages.append({"role": "user", "content": f"File written: {path}\nContinue."})
                                 continue
                         else:
-                            console.print(f"[red]{result.error}[/]")
+                            console.print(f"[red]{escape(result.error)}[/]")
                 # Conversation complete
                 console.print()
                 break
 
         # Save to history
-        if full_response:
+        if full_response.strip():
             self.conversation_history.append({"role": "assistant", "content": full_response})
 
         # Auto-save session
@@ -690,18 +699,18 @@ Type [cyan]/help[/] for commands, [cyan]/quit[/] to exit.
             except EOFError:
                 break
             except Exception as e:
-                console.print(f"[red]Error: {e}[/]")
+                console.print(f"[red]Error: {escape(str(e))}[/]")
 
     def run_single(self, instruction: str) -> bool:
         """Run a single instruction and exit. Returns True on success."""
         console.print(f"[dim]Working directory: {self.working_directory}[/]")
-        console.print(f"[dim]Instruction: {instruction}[/]\n")
+        console.print(f"[dim]Instruction: {escape(instruction)}[/]\n")
 
         try:
             response = self.chat(instruction)
             return True
         except Exception as e:
-            console.print(f"[red]Error: {e}[/]")
+            console.print(f"[red]Error: {escape(str(e))}[/]")
             return False
 
 

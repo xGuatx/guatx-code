@@ -24,6 +24,8 @@ function Chat({
   const messagesEndRef = useRef(null)
   const messagesContainerRef = useRef(null)
   const currentResponseRef = useRef('')
+  const tokenRef = useRef(token)
+  tokenRef.current = token
   const sessionIdRef = useRef(propSessionId || `session_${Date.now()}`)
 
   // Update session ID when prop changes
@@ -71,11 +73,12 @@ function Chat({
 
   // WebSocket connection
   useEffect(() => {
-    if (!token) return
+    // Welcome screen: connecting would create an empty session
+    if (!tokenRef.current || !propSessionId) return
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     // Pass workspace parameters to backend
-    let wsUrl = `${protocol}//${window.location.host}/ws/chat/${sessionIdRef.current}?token=${token}`
+    let wsUrl = `${protocol}//${window.location.host}/ws/chat/${sessionIdRef.current}?token=${tokenRef.current}`
     if (isWorkspace) {
       wsUrl += `&workspace=true`
       if (workspacePath) {
@@ -114,7 +117,8 @@ function Chat({
     return () => {
       ws.close()
     }
-  }, [token, propSessionId, isWorkspace, workspacePath])
+    // Token read through tokenRef: renewing it must not cut the answer in progress
+  }, [propSessionId, isWorkspace, workspacePath])
 
   const handleMessage = useCallback((data) => {
     switch (data.type) {

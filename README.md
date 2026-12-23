@@ -22,6 +22,9 @@ pipx install /path/to/guatx-code
 
 # Or with pip
 pip install /path/to/guatx-code
+
+# With PDF and DOCX support
+pipx install "/path/to/guatx-code[docs-extended]"
 ```
 
 ## Usage
@@ -128,7 +131,7 @@ git clone <repo>
 cd guatx-code
 
 # Build frontend
-cd frontend && npm install && npm run build && cd ..
+./build.sh
 
 # Install in development mode
 pip install -e .

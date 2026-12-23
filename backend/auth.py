@@ -7,9 +7,8 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import jwt, JWTError
-from jose.exceptions import ExpiredSignatureError
 import bcrypt
+import jwt
 import uuid
 from sqlalchemy.orm import Session
 
@@ -26,7 +25,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a password against its hash"""
     try:
         return bcrypt.checkpw(
-            plain_password.encode('utf-8'),
+            plain_password.encode('utf-8')[:72],  # same truncation as get_password_hash
             hashed_password.encode('utf-8')
         )
     except Exception as e:
@@ -49,7 +48,8 @@ def create_access_token(user_id: str, expires_delta: Optional[timedelta] = None)
     to_encode = {
         "sub": user_id,
         "exp": expire,
-        "type": "access"
+        "type": "access",
+        "jti": str(uuid.uuid4())
     }
     return jwt.encode(to_encode, Config.SECRET_KEY, algorithm=Config.ALGORITHM)
 
@@ -65,7 +65,8 @@ def create_refresh_token(user_id: str, expires_delta: Optional[timedelta] = None
     to_encode = {
         "sub": user_id,
         "exp": expire,
-        "type": "refresh"
+        "type": "refresh",
+        "jti": str(uuid.uuid4())  # unique even for two logins in the same second
     }
     token = jwt.encode(to_encode, Config.SECRET_KEY, algorithm=Config.ALGORITHM)
     # Use SHA256 for token hashing (faster than bcrypt for tokens)
@@ -73,17 +74,19 @@ def create_refresh_token(user_id: str, expires_delta: Optional[timedelta] = None
     return token, hashed_token
 
 
-def decode_token(token: str) -> dict:
-    """Decode and validate a JWT token"""
+def decode_token(token: str, token_type: str = "access") -> dict:
+    """Decode and validate a JWT token of the given type"""
     try:
         payload = jwt.decode(token, Config.SECRET_KEY, algorithms=[Config.ALGORITHM])
+        if payload.get("type") != token_type:
+            raise jwt.InvalidTokenError("Wrong token type")
         return payload
-    except ExpiredSignatureError:
+    except jwt.ExpiredSignatureError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token expired"
         )
-    except JWTError:
+    except jwt.InvalidTokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token"

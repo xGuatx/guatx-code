@@ -2,6 +2,7 @@
 
 import os
 import logging
+import threading
 from pathlib import Path
 from typing import List, Dict, Optional, Any
 
@@ -54,6 +55,7 @@ class DocumentIndexer:
         self.chunk_overlap = chunk_overlap
 
         self._initialized = False
+        self._lock = threading.Lock()  # one index operation at a time
         self.embeddings = None
         self.vector_store = None
         self.text_splitter = None
@@ -151,10 +153,11 @@ class DocumentIndexer:
             ]
 
             # Add to vector store
-            self.vector_store.add_texts(chunks, metadatas=chunk_metadatas)
+            with self._lock:
+                self.vector_store.add_texts(chunks, metadatas=chunk_metadatas)
 
-            # Save index
-            self.vector_store.save_local(str(self.index_path))
+                # Save index
+                self.vector_store.save_local(str(self.index_path))
 
             chunk_ids = [f"{doc_id}_chunk_{i}" for i in range(len(chunks))]
             logger.info(f"Indexed {len(chunks)} chunks for document {doc_id}")
@@ -190,11 +193,16 @@ class DocumentIndexer:
 
         try:
             # Search with scores
-            results = self.vector_store.similarity_search_with_score(query, k=k * 2)
+            # (the index is shared between users: look through all of it when filtering)
+            with self._lock:
+                fetch = self.vector_store.index.ntotal if filter_user else k + 1
+                results = self.vector_store.similarity_search_with_score(query, k=fetch)
 
             # Filter and format results
             formatted_results = []
             for doc, score in results:
+                score = float(score)  # numpy type: not JSON serializable
+
                 # Skip placeholder
                 if doc.metadata.get("placeholder"):
                     continue
@@ -213,7 +221,7 @@ class DocumentIndexer:
                 formatted_results.append({
                     "content": doc.page_content,
                     "metadata": doc.metadata,
-                    "score": float(score),
+                    "score": score,
                     "normalized_score": normalized_score
                 })
 
@@ -230,42 +238,38 @@ class DocumentIndexer:
     def delete_document(self, doc_id: str) -> bool:
         """
         Delete all chunks for a document.
-
-        Note: FAISS doesn't support direct deletion.
-        This requires rebuilding the index without the document.
         """
         if not self._initialized:
             return False
 
         try:
-            # Get all documents except the one to delete
-            # This is inefficient but FAISS doesn't support deletion
-            all_docs = self.vector_store.docstore._dict
-            docs_to_keep = []
-            metadatas_to_keep = []
+            with self._lock:
+                ids = [
+                    store_id for store_id, doc in self.vector_store.docstore._dict.items()
+                    if doc.metadata.get("document_id") == doc_id
+                ]
 
-            for doc_store_id, doc in all_docs.items():
-                if doc.metadata.get("document_id") != doc_id:
-                    if not doc.metadata.get("placeholder"):
-                        docs_to_keep.append(doc.page_content)
-                        metadatas_to_keep.append(doc.metadata)
-
-            if docs_to_keep:
-                # Rebuild index
-                self.vector_store = FAISS.from_texts(
-                    docs_to_keep,
-                    self.embeddings,
-                    metadatas=metadatas_to_keep
-                )
-                self.vector_store.save_local(str(self.index_path))
-                logger.info(f"Deleted document {doc_id} from index")
-                return True
+                if ids:
+                    self.vector_store.delete(ids)
+                    self.vector_store.save_local(str(self.index_path))
+                    logger.info(f"Deleted document {doc_id} from index")
+                    return True
 
             return False
 
         except Exception as e:
             logger.error(f"Error deleting document {doc_id}: {e}")
             return False
+
+    def get_document_count(self) -> int:
+        """Number of distinct documents in the index"""
+        if not self._initialized:
+            return 0
+        return len({
+            doc.metadata["document_id"]
+            for doc in self.vector_store.docstore._dict.values()
+            if "document_id" in doc.metadata
+        })
 
     def get_stats(self) -> Dict[str, Any]:
         """Get indexer statistics"""

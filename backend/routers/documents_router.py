@@ -3,6 +3,7 @@
 import os
 import logging
 import shutil
+import threading
 from typing import List, Optional
 from datetime import datetime
 
@@ -24,18 +25,20 @@ processor = DocumentProcessor()
 
 # Initialize indexer (lazy loading)
 _indexer: Optional[DocumentIndexer] = None
+_indexer_lock = threading.Lock()
 
 
 def get_indexer() -> DocumentIndexer:
     """Get or create the document indexer"""
     global _indexer
-    if _indexer is None:
-        _indexer = DocumentIndexer(
-            str(Config.FAISS_INDEX_PATH),
-            Config.EMBEDDING_MODEL,
-            Config.CHUNK_SIZE,
-            Config.CHUNK_OVERLAP
-        )
+    with _indexer_lock:
+        if _indexer is None:
+            _indexer = DocumentIndexer(
+                str(Config.FAISS_INDEX_PATH),
+                Config.EMBEDDING_MODEL,
+                Config.CHUNK_SIZE,
+                Config.CHUNK_OVERLAP
+            )
     return _indexer
 
 
@@ -56,7 +59,7 @@ async def get_supported_formats():
 
 
 @router.post("/upload", response_model=DocumentUploadResponse)
-async def upload_document(
+def upload_document(
     file: UploadFile = File(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -89,6 +92,7 @@ async def upload_document(
         # Extract text
         text = processor.extract_text(file_path)
         if not text:
+            file_path.unlink()
             raise HTTPException(
                 status_code=400,
                 detail="Could not extract text from file"
@@ -131,7 +135,7 @@ async def upload_document(
                 )
                 db.add(chunk)
 
-            document.indexed = True
+            document.indexed = bool(chunk_ids)
             document.chunk_count = len(chunk_ids)
             db.commit()
 
@@ -146,7 +150,8 @@ async def upload_document(
             filename=document.original_name,
             file_type=document.file_type,
             file_size=document.file_size,
-            indexed=document.indexed
+            indexed=document.indexed,
+            chunk_count=document.chunk_count or 0
         )
 
     except HTTPException:
@@ -159,6 +164,7 @@ async def upload_document(
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
 
+@router.get("", response_model=List[DocumentUploadResponse], include_in_schema=False)
 @router.get("/", response_model=List[DocumentUploadResponse])
 async def list_documents(
     user: User = Depends(get_current_user),
@@ -175,80 +181,15 @@ async def list_documents(
             filename=d.original_name,
             file_type=d.file_type,
             file_size=d.file_size,
-            indexed=d.indexed
+            indexed=d.indexed,
+            chunk_count=d.chunk_count or 0
         )
         for d in documents
     ]
 
 
-@router.get("/{doc_id}")
-async def get_document(
-    doc_id: str,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Get document details"""
-    document = db.query(Document).filter(
-        Document.id == doc_id,
-        Document.user_id == user.id
-    ).first()
-
-    if not document:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    return {
-        "id": document.id,
-        "filename": document.original_name,
-        "file_type": document.file_type,
-        "file_size": document.file_size,
-        "upload_date": document.upload_date.isoformat(),
-        "indexed": document.indexed,
-        "chunk_count": document.chunk_count
-    }
-
-
-@router.delete("/{doc_id}")
-async def delete_document(
-    doc_id: str,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Delete a document"""
-    document = db.query(Document).filter(
-        Document.id == doc_id,
-        Document.user_id == user.id
-    ).first()
-
-    if not document:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    try:
-        # Delete file
-        file_path = Config.DOCUMENTS_PATH / user.id / document.filename
-        if file_path.exists():
-            file_path.unlink()
-
-        # Delete from FAISS index
-        try:
-            indexer = get_indexer()
-            indexer.delete_document(doc_id)
-        except Exception as e:
-            logger.warning(f"Could not delete from index: {e}")
-
-        # Delete from database (cascades to chunks)
-        db.delete(document)
-        db.commit()
-
-        logger.info(f"Document deleted: {doc_id}")
-        return {"message": "Document deleted"}
-
-    except Exception as e:
-        logger.error(f"Delete error: {e}")
-        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
-
-
 @router.post("/search")
-async def search_documents(
+def search_documents(
     request: SearchRequest,
     user: User = Depends(get_current_user)
 ):
@@ -272,7 +213,7 @@ async def search_documents(
 
 
 @router.get("/search")
-async def search_documents_get(
+def search_documents_get(
     query: str = Query(..., min_length=1),
     k: int = Query(5, ge=1, le=20),
     user: User = Depends(get_current_user)
@@ -297,7 +238,7 @@ async def search_documents_get(
 
 
 @router.post("/reindex/{doc_id}")
-async def reindex_document(
+def reindex_document(
     doc_id: str,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -329,6 +270,7 @@ async def reindex_document(
 
         # Re-index
         indexer = get_indexer()
+        indexer.delete_document(doc_id)
         chunk_ids = indexer.index_document(
             doc_id,
             text,
@@ -350,7 +292,7 @@ async def reindex_document(
             )
             db.add(chunk)
 
-        document.indexed = True
+        document.indexed = bool(chunk_ids)
         document.chunk_count = len(chunk_ids)
         db.commit()
 
@@ -395,3 +337,70 @@ async def get_document_stats(
         "total_chunks": total_chunks,
         "indexer": indexer_stats
     }
+
+
+# Declared last: "/{doc_id}" would otherwise catch /search and /stats
+@router.get("/{doc_id}")
+async def get_document(
+    doc_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get document details"""
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.user_id == user.id
+    ).first()
+
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    return {
+        "id": document.id,
+        "filename": document.original_name,
+        "file_type": document.file_type,
+        "file_size": document.file_size,
+        "upload_date": document.upload_date.isoformat(),
+        "indexed": document.indexed,
+        "chunk_count": document.chunk_count
+    }
+
+
+@router.delete("/{doc_id}")
+def delete_document(
+    doc_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Delete a document"""
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.user_id == user.id
+    ).first()
+
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    try:
+        # Delete file
+        file_path = Config.DOCUMENTS_PATH / user.id / document.filename
+        if file_path.exists():
+            file_path.unlink()
+
+        # Delete from FAISS index
+        try:
+            indexer = get_indexer()
+            indexer.delete_document(doc_id)
+        except Exception as e:
+            logger.warning(f"Could not delete from index: {e}")
+
+        # Delete from database (cascades to chunks)
+        db.delete(document)
+        db.commit()
+
+        logger.info(f"Document deleted: {doc_id}")
+        return {"message": "Document deleted"}
+
+    except Exception as e:
+        logger.error(f"Delete error: {e}")
+        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")

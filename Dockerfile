@@ -21,7 +21,7 @@ COPY cli/ ./cli/
 COPY pyproject.toml setup.py ./
 
 # Install the package
-RUN pip install --no-cache-dir -e .
+RUN pip install --no-cache-dir -e ".[docs-extended]"
 
 # Create data directory
 RUN mkdir -p /app/data

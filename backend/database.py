@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Optional
 from sqlalchemy import (
     create_engine, Column, String, ForeignKey, Text, Boolean,
-    DateTime, Integer, Float, Index
+    DateTime, Integer, Float, Index, text
 )
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
@@ -50,6 +50,7 @@ class DocumentUploadResponse(BaseModel):
     file_type: str
     file_size: int
     indexed: bool
+    chunk_count: int = 0
 
 
 class SearchRequest(BaseModel):
@@ -196,7 +197,7 @@ def initialize_database():
 
 def _run_migrations():
     """Add missing columns to existing tables (for SQLite)"""
-    from sqlalchemy import inspect, text
+    from sqlalchemy import inspect
     inspector = inspect(engine)
 
     # Check chat_sessions table for new columns
@@ -225,7 +226,7 @@ def check_database():
     """Check database connectivity"""
     try:
         with engine.connect() as conn:
-            conn.execute("SELECT 1")
+            conn.execute(text("SELECT 1"))
         logger.info("Database connection successful")
         return True
     except Exception as e:

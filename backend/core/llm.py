@@ -46,13 +46,10 @@ class LLMConnector:
         suffix: str = None
     ) -> AsyncGenerator[str, None]:
         """Send chat request to LLM (async for WebSocket)"""
-        # Run sync generator in thread pool
-        loop = asyncio.get_event_loop()
+        # Read the sync generator in a thread, so that waiting for the LLM does not block the server
         gen = self.chat(messages, stream, suffix)
-
-        for chunk in gen:
+        while (chunk := await asyncio.to_thread(next, gen, None)) is not None:
             yield chunk
-            await asyncio.sleep(0)  # Yield control
 
     def _chat_ollama(
         self,

@@ -96,7 +96,7 @@ class StreamingParser:
 
         text_to_display = ""
 
-        for line in complete_lines:
+        for i, line in enumerate(complete_lines):
             stripped = line.strip()
 
             # Check for BASH command
@@ -105,13 +105,15 @@ class StreamingParser:
                 command = bash_match.group(1).strip()
 
                 # Check for heredoc start
-                heredoc_match = re.search(r"<<\s*['\"]?(\w+)['\"]?\s*$", command)
+                heredoc_match = re.search(r"(?<!<)<<-?\s*['\"]?([A-Za-z_]\w*)['\"]?(?=\s|$|[>|;&)])", command)
                 if heredoc_match:
                     self.in_heredoc = True
                     self.heredoc_delimiter = heredoc_match.group(1)
                     self.heredoc_command = command
                     self.heredoc_content = []
-                    return text_to_display, None
+                    # The chunk may already hold the following lines
+                    self.buffer = '\n'.join(complete_lines[i + 1:] + [self.buffer])
+                    return text_to_display, self._handle_heredoc()[1]
 
                 # Regular command
                 action = ParsedAction(ActionType.BASH, command)
@@ -127,7 +129,8 @@ class StreamingParser:
             if self.pending_write_path and stripped.startswith("```"):
                 self.in_code_block = True
                 self.code_block_content = []
-                continue
+                self.buffer = '\n'.join(complete_lines[i + 1:] + [self.buffer])
+                return text_to_display, self._handle_code_block()[1]
 
             # Check for READ_FILE
             read_match = re.match(r'^READ_FILE:\s*(.+)$', stripped)

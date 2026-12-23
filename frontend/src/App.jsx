@@ -14,8 +14,37 @@ function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
 
+  // Get a new access token with the refresh token (the access token only lasts 30 minutes)
+  const renew = async () => {
+    try {
+      const res = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: localStorage.getItem('refreshToken') || '' })
+      })
+      if (!res.ok) throw new Error('Session expired')
+      const data = await res.json()
+      login(data.access_token, data.refresh_token)
+    } catch {
+      logout()
+      setLoading(false)
+    }
+  }
+
   useEffect(() => {
     if (token) {
+      let timeLeft = 0
+      try {
+        const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+        timeLeft = JSON.parse(atob(payload)).exp * 1000 - Date.now()
+      } catch { /* unreadable token: renew it */ }
+
+      if (timeLeft <= 0) {
+        renew()
+        return
+      }
+      const timer = setTimeout(renew, Math.max(timeLeft - 60000, timeLeft / 2))
+
       fetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${token}` }
       })
@@ -31,6 +60,8 @@ function AuthProvider({ children }) {
           logout()
           setLoading(false)
         })
+
+      return () => clearTimeout(timer)
     } else {
       setLoading(false)
     }

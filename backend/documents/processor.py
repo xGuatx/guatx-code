@@ -47,7 +47,7 @@ class DocumentProcessor:
         self._has_bs4 = False
 
         try:
-            import fitz
+            import pymupdf
             self._has_pymupdf = True
         except ImportError:
             logger.warning("PyMuPDF not installed. PDF support disabled. Install with: pip install PyMuPDF")
@@ -136,11 +136,11 @@ class DocumentProcessor:
             logger.error("PyMuPDF not available for PDF extraction")
             return None
 
-        import fitz
+        import pymupdf
 
         text_parts = []
         try:
-            doc = fitz.open(path)
+            doc = pymupdf.open(path)
             for page_num, page in enumerate(doc):
                 text = page.get_text()
                 if text.strip():

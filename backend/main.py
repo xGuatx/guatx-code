@@ -91,7 +91,7 @@ app.include_router(documents_router.router)
 _current_model = None  # Cached model selection
 
 @app.get("/api/models")
-async def get_models(user=Depends(get_current_user)):
+def get_models(user=Depends(get_current_user)):
     """Get list of available LLM models"""
     global _current_model
     from .core.llm import LLMConnector
@@ -117,7 +117,7 @@ async def get_models(user=Depends(get_current_user)):
 
 
 @app.post("/api/models/select")
-async def select_model(request: dict, user=Depends(get_current_user)):
+def select_model(request: dict, user=Depends(get_current_user)):
     """Select the active LLM model"""
     global _current_model
     from .core.llm import LLMConnector
@@ -127,15 +127,11 @@ async def select_model(request: dict, user=Depends(get_current_user)):
         from fastapi import HTTPException
         raise HTTPException(status_code=400, detail="Model name required")
 
-    # Verify model exists
-    try:
-        llm = LLMConnector(Config)
-        available = llm.list_models()
-        if available and model not in available:
-            from fastapi import HTTPException
-            raise HTTPException(status_code=400, detail=f"Model '{model}' not found")
-    except Exception:
-        pass  # Allow setting model even if Ollama is unreachable
+    # Verify model exists (list is empty if Ollama is unreachable: allow setting the model anyway)
+    available = LLMConnector(Config).list_models()
+    if available and model not in available:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail=f"Model '{model}' not found")
 
     _current_model = model
     Config.LLM_MODEL = model  # Update config for new connections
@@ -145,7 +141,7 @@ async def select_model(request: dict, user=Depends(get_current_user)):
 
 
 @app.get("/health")
-async def health():
+def health():
     """Health check endpoint"""
     from .database import check_database
     from .core.llm import LLMConnector
@@ -234,8 +230,8 @@ async def serve_spa(path: str):
 
     # Serve static file if it exists
     if FRONTEND_DIR:
-        file_path = FRONTEND_DIR / path
-        if file_path.exists() and file_path.is_file():
+        file_path = (FRONTEND_DIR / path).resolve()
+        if file_path.is_relative_to(FRONTEND_DIR.resolve()) and file_path.is_file():
             return FileResponse(file_path)
 
         # Otherwise serve index.html for SPA routing

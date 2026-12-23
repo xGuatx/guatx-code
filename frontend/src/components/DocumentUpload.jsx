@@ -22,7 +22,7 @@ export default function DocumentUpload({ token, onUploadComplete }) {
       });
       if (response.ok) {
         const data = await response.json();
-        setDocuments(data.documents || []);
+        setDocuments(data);
       }
     } catch (err) {
       console.error('Failed to fetch documents:', err);

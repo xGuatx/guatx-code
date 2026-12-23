@@ -19,6 +19,7 @@ from ..core.executor import Executor
 from ..core.streaming_parser import StreamingParser, ActionType
 from ..core.permissions import PermissionManager
 from ..documents.indexer import DocumentIndexer
+from .documents_router import get_indexer
 from ..websocket.manager import manager
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ async def websocket_chat(
 ):
     """WebSocket endpoint for real-time chat"""
     db = SessionLocal()
+    task: Optional[asyncio.Task] = None  # answer in progress
 
     # Determine if this is a workspace session (can execute commands)
     is_workspace = workspace == 'true' or session_id.startswith('workspace_')
@@ -100,6 +102,14 @@ async def websocket_chat(
             await websocket.close(code=4001, reason="Invalid token")
             return
 
+        # Get existing session (another user's session is refused)
+        chat_session = db.query(ChatSession).filter(
+            ChatSession.session_id == session_id
+        ).first()
+        if chat_session and chat_session.user_id != user.id:
+            await websocket.close(code=4003, reason="Access denied")
+            return
+
         # Connect
         if not await manager.connect(websocket, session_id, user.id):
             return
@@ -113,24 +123,17 @@ async def websocket_chat(
         if is_workspace:
             working_dir = workspace_path or Config.DATA_DIR
             permission_manager = PermissionManager(Config, working_directory=working_dir)
-            executor = Executor(permission_manager, working_dir)
+            executor = Executor(permission_manager, working_dir, new_session=True)
             parser = StreamingParser()
 
         # Initialize indexer if available
         indexer = None
         try:
-            indexer = DocumentIndexer(
-                str(Config.FAISS_INDEX_PATH),
-                Config.EMBEDDING_MODEL
-            )
+            indexer = await asyncio.to_thread(get_indexer)
         except Exception as e:
             logger.warning(f"Could not initialize document indexer: {e}")
 
-        # Get or create session
-        chat_session = db.query(ChatSession).filter(
-            ChatSession.session_id == session_id
-        ).first()
-
+        # Create session if needed
         if not chat_session:
             chat_session = ChatSession(
                 session_id=session_id,
@@ -161,15 +164,12 @@ async def websocket_chat(
 
         await manager.send_status(session_id, "connected")
 
-        # Main message loop
-        while True:
-            data = await websocket.receive_json()
+        async def answer(user_input: str, previous: Optional[asyncio.Task]):
+            """Save and process one user message, after the previous one"""
+            if previous and not previous.done():
+                await previous
 
-            if data.get("type") == "message":
-                user_input = data.get("content", "").strip()
-                if not user_input:
-                    continue
-
+            try:
                 # Save user message
                 user_msg = ChatMessage(
                     session_id=session_id,
@@ -203,12 +203,32 @@ async def websocket_chat(
                     is_workspace=is_workspace,
                     workspace_path=workspace_path
                 )
+            except Exception as e:
+                logger.error(f"Message processing error: {e}")
+                db.rollback()
+                await manager.send_error(session_id, str(e))
+
+        # Main message loop
+        while True:
+            data = await websocket.receive_json()
+
+            if data.get("type") == "message":
+                user_input = data.get("content", "").strip()
+                if not user_input:
+                    continue
+
+                # Answer in a task, so that a "stop" can still be received
+                task = asyncio.create_task(answer(user_input, task))
+
+            elif data.get("type") == "stop":
+                if task:
+                    task.cancel()
 
             elif data.get("type") == "search":
                 # Document search
                 query = data.get("query", "")
                 if indexer and query:
-                    results = indexer.search(query, k=5, filter_user=user.id)
+                    results = await asyncio.to_thread(indexer.search, query, k=5, filter_user=user.id)
                     await manager.send_search_results(session_id, results)
 
             elif data.get("type") == "ping":
@@ -220,8 +240,18 @@ async def websocket_chat(
         logger.error(f"WebSocket error: {e}")
         await manager.send_error(session_id, str(e))
     finally:
-        await manager.disconnect(session_id)
+        await manager.disconnect(session_id, websocket)
+        if task:
+            # Let the answer in progress finish and be saved
+            await asyncio.wait([task])
         db.close()
+
+
+async def end_with_newline(stream):
+    """The parser reads whole lines: make sure the last one is complete"""
+    async for chunk in stream:
+        yield chunk
+    yield "\n"
 
 
 async def process_message(
@@ -239,6 +269,7 @@ async def process_message(
 ):
     """Process a user message with streaming execution"""
 
+    llm.set_model(Config.LLM_MODEL)  # may have been changed since the connection
     await manager.send_status(session_id, "processing")
 
     # Search for relevant documents
@@ -246,7 +277,7 @@ async def process_message(
     if indexer:
         try:
             # Generate search query from user input
-            results = indexer.search(user_input, k=3, filter_user=user_id)
+            results = await asyncio.to_thread(indexer.search, user_input, k=3, filter_user=user_id)
             if results:
                 context_text = "\n\n---\n\n".join([r["content"] for r in results])
                 logger.info(f"Found {len(results)} relevant documents for context")
@@ -279,6 +310,7 @@ Be helpful, concise, and informative."""
     max_iterations = Config.MAX_ITERATIONS if is_workspace else 1  # Only 1 iteration for chat mode
     iteration = 0
     full_response = ""
+    stopped = False
 
     while iteration < max_iterations:
         iteration += 1
@@ -287,7 +319,10 @@ Be helpful, concise, and informative."""
         current_chunk = ""
 
         try:
-            async for chunk in llm.chat_async(messages, stream=True):
+            stream = llm.chat_async(messages, stream=True)
+            if is_workspace:
+                stream = end_with_newline(stream)
+            async for chunk in stream:
                 current_chunk += chunk
                 full_response += chunk
 
@@ -308,7 +343,7 @@ Be helpful, concise, and informative."""
 
                         # Execute action
                         if action.action_type == ActionType.BASH:
-                            result = executor.execute_bash(action.content)
+                            result = await asyncio.to_thread(executor.execute_bash, action.content)
 
                             # Save execution to database
                             execution = CommandExecution(
@@ -385,13 +420,20 @@ Be helpful, concise, and informative."""
                 # No action detected, response complete
                 break
 
+        except asyncio.CancelledError:
+            # "stop" received
+            if executor:
+                executor.stop()
+            stopped = True
+            break
+
         except Exception as e:
             logger.error(f"Error in streaming loop: {e}")
             await manager.send_error(session_id, str(e))
             break
 
     # Save assistant response
-    if full_response:
+    if full_response.strip():
         assistant_msg = ChatMessage(
             session_id=session_id,
             role="assistant",
@@ -402,6 +444,8 @@ Be helpful, concise, and informative."""
 
         conversation_history.append({"role": "assistant", "content": full_response})
 
+    if stopped:
+        await manager.send_stopped(session_id)
     await manager.send_complete(session_id)
 
 

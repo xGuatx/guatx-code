@@ -5,7 +5,7 @@
 #   pip install -e .
 #
 # This compose file runs ONLY the WebUI backend.
-# The WebUI calls the host-installed guatx CLI for execution.
+# Commands are executed inside the container, on the directory mounted in /workspaces.
 
 services:
   webui:
